@@ -3,182 +3,173 @@ from dash import dcc, html, Input, Output
 import dash_bootstrap_components as dbc
 import plotly.express as px
 import pandas as pd
-import os
 
-# Obtener la ruta absoluta del directorio actual (es decir, 'pages')
-BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-# Construir la ruta absoluta al archivo CSV dentro de 'data'
-csv_path = os.path.join(BASE_DIR,  'data', '02survey.csv')
-csv_path1 = os.path.join(BASE_DIR,  'data', '01 users1.csv')
-csv_path2 = os.path.join(BASE_DIR,  'data', '01 assignament.csv')
-csv_path3 = os.path.join(BASE_DIR,  'data', '02 assignament.csv')
+# Importar las funciones necesarias desde el gestor de datos
+from data_manager import get_advanced_clustered_data, db_connect
 
-# Suponiendo que tienes este DataFrame base
-#cargar datos
-df = pd.read_csv(csv_path,sep=',')  # Tu dataset con todas las columnas mencionadas
-#eliminar columnas no relevantes
-df = df.drop(['idItem','idFeedback','completed'], axis=1)
-# Seleccion de variables utiles y pasando las variables a minuscula
-survey_2=df[['userId','item','value','period']]
-survey_2.columns=survey_2.columns.str.lower()
-# Seleccion de estudiantes finales a partir de 5* y 6* ciclo
-estudiantes=survey_2[(survey_2['item']==60) & (survey_2['value'].isin([1,2,3,4,5,6])) ]['userid']
-survey_3=survey_2[survey_2['userid'].isin(estudiantes)]
-# Obtener el índice del mayor valor de 'periodo' por 'userid item' (por que no usar ambos periodos?)
-idx = survey_2.groupby(['userid','item'])['period'].idxmax()
-# Filtrar el DataFrame usando esos índices
-survey_3 = survey_2.loc[idx].reset_index(drop=True)
-# Eliminando la variable period
-survey_3.drop('period',axis=1,inplace=True)
-# Reestructurando el data set
-survey4_wider = survey_3.pivot(index='userid', columns='item', values='value').reset_index()
-survey4_wider.columns.name = None
-# Por ultimo la encuesta se realizo a modalidad mixta
-survey4_wider[62]=2
-#carga segundo archivo csv
-df_user = pd.read_csv(csv_path1,sep=',')
-# Realizando el join entre survey y mattricula para obtener el username de cada userid
-survey5_wider=pd.merge(survey4_wider, df_user[['id','username']], left_on='userid', right_on='id', how='inner')
-#carga tercer archivo csv
-assign2024=pd.read_csv(csv_path2,sep=',')
-# Seleccion de variables
-assign2024=assign2024[['userna','grade']]
-#carga quinto archivo csv
-assign2025=pd.read_csv(csv_path3,sep=',')
-# Seleccion de variables
-assign2025=assign2025[['userna','grade']]
-# Concatenando ambos data set de assignment
-assign=pd.concat([assign2024,assign2025])
-# Reemplazando los valores de grade con valor -1 a 0
-assign['grade'] = assign['grade'].replace(-1, 0)
-# Calculando el promedio de nota de actividades en los ultimos 2 periodos por userna
-assign_agg=assign.groupby('userna')['grade'].mean()
-# Asegurarse de que ambas columnas sean de tipo str
-survey5_wider['username'] = survey5_wider['username'].astype(str)
-assign_agg.index = assign_agg.index.astype(str) # Change to access the index, not a column
-# Realizando el join de survey y assign 
-est=pd.merge(survey5_wider,assign_agg, left_on='username', right_on='userna', how='inner')
-# Eliminamos las variables que ya no tienen utilidad
-est.drop(columns=['id'],inplace=True,axis=1)
-# Variables demograficas
-vars_dem=est.columns[1:13]
-# Seleccion de variables demograficas
-est_dem=est[vars_dem]
-# Seleccion de variables
-est_clust1=est[['grade',65,68,66,67]]
+# Registrar la página en la aplicación
+dash.register_page(__name__, path='/clusters', name='Clusters de Comportamiento')
 
-# Renombrando las variables
-est_clust1 = est_clust1.rename(columns={65: 'situacion_laboral',
-                                      68: 'relacion_amigos',
-                                      66: 'grado_padre',
-                                      67: 'grado_madre'                                        
-                                     })
-#Mapear datos usando diccionarios
-# Realizando la transformacion de las categorias para las variables categoricas
+# --- 1. Carga de Datos y Preparación ---
+# Se carga el DataFrame principal con los clústeres ya asignados
+labeledStud = get_advanced_clustered_data()
+# Se calcula el total de estudiantes para el contador principal
+total_students = labeledStud['userna'].nunique()
+# Se cuentan los estudiantes por cada clúster
+cluster_counts = labeledStud['labels'].value_counts()
 
-map_situacion_laboral = {
-    1: 'Empleo_medio_tiempo',
-    2: 'Empleo_tiempo_completo',
-    3: 'Desempleado',
-    4: 'Trabajo_cuenta_propia',
-    5: 'Estudiante',
-    6: 'Retirado',
-    7: 'Sin_datos'  # si quieres añadir este nivel vacío
+# Se cargan los perfiles y descripciones desde la base de datos
+try:
+    conn = db_connect()
+    df_perfiles_texto = pd.read_sql_query("SELECT perfil, descripcion FROM perfiles_moodle", conn)
+    conn.close()
+except Exception as e:
+    print(f"Advertencia: No se pudo cargar la tabla 'perfiles_moodle'. {e}")
+    df_perfiles_texto = pd.DataFrame({
+        'perfil': ['Perfil 1', 'Perfil 2', 'Perfil 3'],
+        'descripcion': ['Descripción no disponible.', 'Descripción no disponible.', 'Descripción no disponible.']
+    })
+
+# --- 2. Definición de Perfiles y Orden Visual ---
+# Se mapean los labels de los clústeres a sus perfiles y propiedades visuales
+# Esto nos permite controlar el orden y la apariencia de cada tarjeta.
+PROFILE_MAP = {
+    # Clúster 0 = Perfil "En Riesgo"
+    0: {
+        "perfil": df_perfiles_texto.iloc[0]['perfil'],
+        "descripcion": df_perfiles_texto.iloc[0]['descripcion'],
+        "icon": "bi bi-exclamation-triangle-fill",
+        "color": "#dc3545" # Rojo
+    },
+    # Clúster 2 = Perfil "Participativo"
+    1: {
+        "perfil": df_perfiles_texto.iloc[2]['perfil'],
+        "descripcion": df_perfiles_texto.iloc[2]['descripcion'],
+        "icon": "bi bi-people-fill",
+        "color": "#ffc107" # Amarillo
+    },
+    # Clúster 1 = Perfil "Exitoso"
+    2: {
+        "perfil": df_perfiles_texto.iloc[1]['perfil'],
+        "descripcion": df_perfiles_texto.iloc[1]['descripcion'],
+        "icon": "bi bi-trophy-fill",
+        "color": "#28a745" # Verde
+    }
 }
+# Se define el orden en el que se mostrarán las tarjetas: Rojo (0), Amarillo (2), Verde (1)
+DISPLAY_ORDER = [0, 1, 2]
 
-map_relacion_amigos = {
-    1: 'Excelente',
-    2: 'Muy_buena',
-    3: 'Regular',
-    4: 'Mala'
-}
+# --- 3. Funciones Auxiliares ---
+def create_profile_card(title, count, icon, color, card_id):
+    """Crea una tarjeta de perfil que ahora incluye el número de estudiantes."""
+    return dbc.Card(
+        dbc.CardBody([
+            html.Div([
+                html.Div(html.I(className=f"{icon} fs-2", style={'color': color})),
+                html.Div([
+                    html.H5(title, className="card-title mb-0 fw-bold"),
+                    # Se añade el contador de estudiantes
+                    html.P(f"{count} Estudiantes", className="mb-0 text-secondary")
+                ], className="ms-3")
+            ], className="d-flex align-items-center")
+        ]),
+        id=card_id,
+        className="shadow-sm border-0 h-100"
+    )
 
-map_grado_padre = {
-    1: 'Primaria',
-    2: 'Secundaria',
-    3: 'Preparatoria',
-    4: 'Licenciatura',
-    5: 'Posgrado',
-    6: 'Doctorado',
-    7: 'Sin estudios'
-}
+# --- 4. Construcción del Layout ---
+# Se crean las tarjetas y sus tooltips en el orden especificado
+profile_cards_with_tooltips = []
+for cluster_label in DISPLAY_ORDER:
+    profile = PROFILE_MAP[cluster_label]
+    card_id = f"profile-card-{cluster_label}"
+    # Se obtiene el conteo para el clúster actual
+    student_count = cluster_counts.get(cluster_label, 0)
+    
+    card = create_profile_card(
+        title=profile['perfil'],
+        count=student_count,
+        icon=profile['icon'],
+        color=profile['color'],
+        card_id=card_id
+    )
+    tooltip = dbc.Tooltip(
+        profile['descripcion'],
+        target=card_id,
+        placement="bottom"
+    )
+    profile_cards_with_tooltips.append(dbc.Col([card, tooltip], md=4))
 
-map_grado_madre = map_grado_padre.copy()
+# Definir variables para el dropdown del gráfico
+categorical_vars = ['situacion_laboral', 'relacion_amigos']
+numerical_vars = ['mean_grade_assignment', 'mean_ingresos_foro']
+all_vars = categorical_vars + numerical_vars
 
-# Aplicar la transformación en tu DataFrame
-est_clust1['situacion_laboral'] = est_clust1['situacion_laboral'].map(map_situacion_laboral)
-est_clust1['relacion_amigos'] = est_clust1['relacion_amigos'].map(map_relacion_amigos)
-est_clust1['grado_padre'] = est_clust1['grado_padre'].map(map_grado_padre)
-est_clust1['grado_madre'] = est_clust1['grado_madre'].map(map_grado_madre)
-# Inicializar app Dash
-dash.register_page(__name__, path='/clusters', name='Clusters')
-#creacion de clusters
-from sklearn import preprocessing
-est_clust_norm = est_clust1.copy()
-scaler = preprocessing.MinMaxScaler()
-est_clust_norm[['grade']] = scaler.fit_transform(est_clust_norm[['grade']])
-from kmodes.kprototypes import KPrototypes
-kproto = KPrototypes(n_clusters=3, init='Cao')
-clusters = kproto.fit_predict(est_clust_norm, categorical=[1, 2,3,4])
-#parametro categorical definimos los indices de las variables categoricas
-#join data with labels
-labels = pd.DataFrame(clusters)
-labeledStud = pd.concat((est_clust1,labels),axis=1)
-labeledStud = labeledStud.rename({0:'labels'},axis=1)
-# Agrupando los datos por cluster y calculando la media de cada variable
-categorical_vars = ['situacion_laboral', 'relacion_amigos', 'grado_padre', 'grado_madre']
-
-# Layout del dashboard
+# Layout final de la página
 layout = dbc.Container([
-    html.H2("Distribución de variables categóricas por Clúster", className="my-4 text-center"),
+    html.H2("Análisis de Clústeres", className="my-4 text-center"),
 
+    # Fila 1: Filtro y Contador de Estudiantes
     dbc.Row([
         dbc.Col([
-            html.Label("Selecciona variable categórica:"),
+            html.Label("Selecciona una variable para visualizar:", className="fw-bold"),
             dcc.Dropdown(
-                id='categoria-dropdown',
-                options=[{'label': var.replace("_", " ").capitalize(), 'value': var} for var in categorical_vars],
+                id='variable-dropdown-cluster',
+                options=[{'label': var.replace("_", " ").title(), 'value': var} for var in all_vars],
                 value='situacion_laboral',
                 clearable=False
             )
-        ], width=6)
-    ], className="mb-4"),
+        ], md=8, lg=6),
+        dbc.Col(
+            dbc.Card(dbc.CardBody([
+                html.Div([
+                    html.Div(html.I(className="bi bi-people-fill fs-3")),
+                    html.Div([
+                        html.P("Total Estudiantes en Clúster", className="mb-0 text-secondary small"),
+                        html.H5(f"{total_students}", className="mb-0 fw-bold")
+                    ], className="ms-3")
+                ], className="d-flex align-items-center")
+            ]), className="shadow-sm border-0"),
+            md=4, lg=3
+        )
+    ], justify="center", align="center", className="mb-4"),
 
-    dcc.Graph(id='grafico-categorico')
+    # Fila 3: Gráfico Principal
+    dcc.Graph(id='graph-cluster'),
+    
+    # Fila titulo perfiles
+    dbc.Row([
+        dbc.Col(html.H4("Perfiles de Estudiantes", className="text-center my-2 fw-bold"), width=12)
+    ]),
+    
+    # Fila 2: Tarjetas de Perfil con Tooltips (ahora ordenadas)
+    dbc.Row(profile_cards_with_tooltips, className="mb-4 g-3")
 ], fluid=True)
 
 
-# Callback
+# --- 5. Callback para el Gráfico Principal ---
+# Este callback no necesita cambios.
 @dash.callback(
-    Output('grafico-categorico', 'figure'),
-    Input('categoria-dropdown', 'value')
+    Output('graph-cluster', 'figure'),
+    Input('variable-dropdown-cluster', 'value')
 )
-def actualizar_grafico(variable):
-    # Tabla de conteo por cluster y categoría
-    count_data = labeledStud.groupby(['labels', variable]).size().reset_index(name='count')
-
-    # Total por cluster para porcentajes
-    total_per_cluster = labeledStud.groupby('labels').size().to_dict()
-
-    # Agregar porcentaje
-    count_data['pct'] = count_data.apply(
-        lambda row: 100 * row['count'] / total_per_cluster[row['labels']], axis=1
-    )
-
-    # Gráfico de barras
-    fig = px.bar(
-        count_data,
-        x='labels',
-        y='count',
-        color=variable,
-        text=count_data['pct'].apply(lambda x: f'{x:.1f}%'),
-        barmode='group',
-        labels={'labels': 'Cluster', 'count': 'Cantidad'},
-        title=f'Distribución de {variable.replace("_", " ")} por Clúster',
-        template='plotly_white',
-        color_discrete_sequence=px.colors.qualitative.Set2
-    )
-    fig.update_traces(textposition='outside')
-    fig.update_layout(legend_title_text=variable.replace("_", " ").capitalize())
-
+def update_cluster_graph(variable):
+    # Lógica para mostrar gráfico de barras para variables categóricas
+    if variable in categorical_vars:
+        count_data = labeledStud.groupby(['labels', variable]).size().reset_index(name='count')
+        fig = px.bar(
+            count_data, x='labels', y='count', color=variable,
+            barmode='group', labels={'labels': 'Clúster', 'count': 'Cantidad de Estudiantes'},
+            title=f'Distribución de {variable.replace("_", " ").title()} por Clúster'
+        )
+    # Lógica para mostrar box plot para variables numéricas
+    else:
+        fig = px.box(
+            labeledStud, x='labels', y=variable, color='labels',
+            labels={'labels': 'Clúster', variable: variable.replace("_", " ").title()},
+            title=f'Distribución de {variable.replace("_", " ").title()} por Clúster'
+        )
+        fig.update_layout(showlegend=False)
+    
+    fig.update_layout(title_x=0.5, height=350) # Centrar el título del gráfico
     return fig
